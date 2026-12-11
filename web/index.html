@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>webssh — Multi-Host SSH Terminal Wall</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%231a1b26'/%3E%3Cpath d='M7 11l6 5-6 5M16 21h9' stroke='%237aa2f7' stroke-width='3' stroke-linecap='round' stroke-linejoin='round' fill='none'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/assets/style.css" />
+</head>
+<body>
+  <!-- Landing / Fleet Picker View -->
+  <div id="dashboard-view" class="view hidden">
+    <header class="dash-header">
+      <div class="dash-brand">
+        <span class="brand-dot"></span>
+        <h1>webssh</h1>
+        <span class="brand-sub">wg-fleet multi-host terminal wall</span>
+      </div>
+      <div class="dash-header-right">
+        <span id="dash-user" class="pill pill-muted">user</span>
+        <button id="dash-refresh-btn" class="btn btn-sm" title="Refresh fleets & sessions">Refresh</button>
+        <button id="dash-theme-btn" class="btn btn-sm" title="Toggle Dark/Light theme">Theme</button>
+      </div>
+    </header>
+
+    <main class="dash-main">
+      <section class="dash-section">
+        <div class="section-head">
+          <h2>Active Sessions</h2>
+          <span class="muted">Persistent across refreshes · multi-admin attach</span>
+        </div>
+        <div id="active-sessions-list" class="card-grid"></div>
+      </section>
+
+      <section class="dash-section">
+        <div class="section-head">
+          <h2>Discovered Fleets</h2>
+          <label class="checkbox-label">
+            <input type="checkbox" id="dash-readonly-toggle" />
+            Open in read-only observer mode
+          </label>
+        </div>
+        <div id="fleets-list" class="card-grid"></div>
+      </section>
+
+      <section class="dash-section">
+        <div class="section-head">
+          <h2>Ad-Hoc SSH Targets</h2>
+          <span class="muted">Comma-separated aliases from ~/.ssh/config or user@host[:port]</span>
+        </div>
+        <form id="adhoc-form" class="adhoc-form">
+          <input id="adhoc-hosts-input" type="text" placeholder="e.g. web-01, web-02, ops@10.99.0.10" autocomplete="off" />
+          <button type="submit" class="btn btn-primary">Launch Wall</button>
+        </form>
+      </section>
+    </main>
+  </div>
+
+  <!-- Terminal Wall View -->
+  <div id="wall-view" class="view hidden">
+    <header id="hud-bar" class="hud-bar">
+      <div class="hud-group hud-left">
+        <a href="/" class="btn btn-icon" title="Back to fleet dashboard">&larr;</a>
+        <span id="hud-fleet-name" class="fleet-title">fleet</span>
+        <span id="hud-clients" class="pill pill-muted" title="Connected admins">1</span>
+        <span id="hud-readonly-badge" class="pill pill-warn hidden" title="Read-only observer mode">OBSERVER</span>
+
+        <div class="segmented" role="group" aria-label="View mode">
+          <button class="seg-btn" data-view="grid" title="Grid view (Alt+1)">Grid</button>
+          <button class="seg-btn" data-view="focus" title="Focus + Filmstrip (Alt+2)">Focus</button>
+          <button class="seg-btn" data-view="merge" title="Merge identical panes (Alt+3)">Merge</button>
+        </div>
+
+        <button id="hud-scope-btn" class="pill scope-pill" title="Cycle broadcast scope (Alt+B)">ALL</button>
+      </div>
+
+      <div class="hud-group hud-center">
+        <button id="filter-outliers" class="pill filter-pill" data-filter="outliers" title="Target divergent outlier hosts">Outliers <span class="cnt">0</span></button>
+        <button id="filter-failed" class="pill filter-pill" data-filter="failed" title="Target hosts with non-zero exit code">Failed <span class="cnt">0</span></button>
+        <button id="filter-disconnected" class="pill filter-pill" data-filter="disconnected" title="Target disconnected hosts">Disconn <span class="cnt">0</span></button>
+        <button id="filter-waiting" class="pill filter-pill" data-filter="waiting" title="Target hosts waiting for password">Waiting <span class="cnt">0</span></button>
+        <button id="hud-diff-btn" class="pill toggle-pill" title="Toggle inline diff highlight (Alt+D)">Diff</button>
+        <button id="hud-norm-btn" class="pill toggle-pill" title="Toggle host/IP/timestamp normalization (Alt+N)">Norm</button>
+      </div>
+
+      <div class="hud-group hud-right">
+        <div id="hud-pagination" class="pagination hidden">
+          <button id="page-prev" class="btn btn-icon" title="Previous page (Alt+[)">&lsaquo;</button>
+          <span id="page-label" class="page-label">1/1</span>
+          <button id="page-next" class="btn btn-icon" title="Next page (Alt+])">&rsaquo;</button>
+        </div>
+        <button id="hud-reconnect-btn" class="btn btn-sm" title="Reconnect disconnected targets (Alt+R)">Reconnect</button>
+        <button id="hud-search-btn" class="btn btn-sm" title="Scrollback search (Alt+F)">Search</button>
+        <button id="hud-palette-btn" class="btn btn-sm" title="Command palette (Alt+K)">Palette</button>
+        <button id="hud-font-dec" class="btn btn-icon" title="Decrease font size (Alt+-)">A-</button>
+        <button id="hud-font-inc" class="btn btn-icon" title="Increase font size (Alt+=)">A+</button>
+        <button id="hud-theme-btn" class="btn btn-icon" title="Toggle theme (Alt+T)">&#9680;</button>
+        <button id="hud-help-btn" class="btn btn-icon" title="Shortcuts help (F1)">?</button>
+      </div>
+    </header>
+    <div id="broadcast-stripe" class="broadcast-stripe scope-all"></div>
+
+    <div id="conn-banner" class="conn-banner hidden"></div>
+
+    <div id="workspace" class="workspace">
+      <aside id="filmstrip" class="filmstrip hidden"></aside>
+      <main id="pane-wall" class="pane-wall"></main>
+    </div>
+
+    <!-- Scrollback Search Bottom Bar -->
+    <div id="search-bar" class="search-bar hidden">
+      <span class="search-label">Search</span>
+      <input id="search-input" type="text" placeholder="Search scrollback across all panes..." autocomplete="off" />
+      <span id="search-summary" class="muted"></span>
+      <div id="search-results" class="search-results"></div>
+      <button id="search-close" class="btn btn-icon" title="Close search (Esc)">&times;</button>
+    </div>
+  </div>
+
+  <!-- Command Palette Modal (Alt+K) -->
+  <div id="palette-modal" class="modal-backdrop hidden">
+    <div class="modal palette-box">
+      <div class="modal-head">
+        <input id="palette-input" type="text" placeholder="Jump to host, @tag, glob (web-0[1-9]), 'connect <host>', or action..." autocomplete="off" />
+      </div>
+      <div id="palette-list" class="palette-list"></div>
+      <div class="modal-foot muted">
+        <span>Enter: execute</span>
+        <span>&uarr;/&darr;: select</span>
+        <span>Esc: close</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Host Key Verification Modal -->
+  <div id="hostkey-modal" class="modal-backdrop hidden">
+    <div class="modal hostkey-box">
+      <div class="modal-title">Unknown SSH Host Key</div>
+      <p class="muted">This host did not present a certificate signed by the trusted Host CA and is not in <code>known_hosts</code>.</p>
+      <div class="hk-details">
+        <div><span class="muted">Host:</span> <strong id="hk-host"></strong></div>
+        <div><span class="muted">Fingerprint:</span> <code id="hk-fp"></code></div>
+      </div>
+      <div id="hk-ro-note" class="hk-ro-note hidden">Read-only observer mode: only interactive admins can approve host keys.</div>
+      <div class="modal-actions">
+        <button id="hk-trust-save" class="btn btn-primary">Trust &amp; Save</button>
+        <button id="hk-trust-once" class="btn">Trust Once</button>
+        <button id="hk-reject" class="btn btn-danger">Reject</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Shortcuts Help Modal (F1) -->
+  <div id="help-modal" class="modal-backdrop hidden">
+    <div class="modal help-box">
+      <div class="modal-title-row">
+        <div class="modal-title">Keyboard Shortcuts &amp; Mouse</div>
+        <button id="help-close" class="btn btn-icon">&times;</button>
+      </div>
+      <table class="help-table">
+        <tbody>
+          <tr><td><kbd>Alt+1</kbd> / <kbd>Alt+2</kbd> / <kbd>Alt+3</kbd></td><td>Switch view: Grid / Focus / Merge</td></tr>
+          <tr><td><kbd>Alt+Arrows</kbd></td><td>Move focus between panes</td></tr>
+          <tr><td><kbd>Alt+Enter</kbd></td><td>Toggle zoom on focused pane</td></tr>
+          <tr><td><kbd>Alt+B</kbd></td><td>Cycle broadcast scope (Single / Subset / All)</td></tr>
+          <tr><td><kbd>Ctrl+Click</kbd></td><td>Toggle pane or Merge group in Subset broadcast</td></tr>
+          <tr><td><kbd>Alt+K</kbd></td><td>Open command palette (host search, <code>@tag</code>, glob, actions)</td></tr>
+          <tr><td><kbd>Alt+F</kbd></td><td>Search scrollback across all panes</td></tr>
+          <tr><td><kbd>Alt+D</kbd> / <kbd>Alt+N</kbd></td><td>Toggle inline diff / host+IP+timestamp normalization</td></tr>
+          <tr><td><kbd>Alt+[</kbd> / <kbd>Alt+]</kbd></td><td>Previous / Next grid or merge page</td></tr>
+          <tr><td><kbd>Alt+R</kbd></td><td>Reconnect disconnected target hosts</td></tr>
+          <tr><td><kbd>Alt+T</kbd></td><td>Toggle Tokyo Night (Dark) / Tokyo Day (Light)</td></tr>
+          <tr><td><kbd>Alt+-</kbd> / <kbd>Alt+=</kbd></td><td>Decrease / Increase terminal font size</td></tr>
+          <tr><td><kbd>Drag</kbd> + <kbd>Ctrl+Shift+C</kbd></td><td>Select and copy terminal text</td></tr>
+          <tr><td><kbd>Ctrl+Shift+V</kbd></td><td>Paste into targeted hosts (bracketed-paste aware)</td></tr>
+          <tr><td><kbd>Mouse Wheel</kbd></td><td>Scroll terminal scrollback buffer</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div id="toast-container" class="toast-container"></div>
+
+  <script src="/assets/app.js"></script>
+</body>
+</html>

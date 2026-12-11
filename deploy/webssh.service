@@ -1,0 +1,41 @@
+[Unit]
+Description=webssh — Multi-Host SSH Terminal Wall for wg-fleet
+After=network-online.target wg-fleet.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=wg-fleet-ops
+Group=wg-fleet-ops
+Environment=RUST_LOG=webssh=info
+Environment=WEBSSH_BIND=127.0.0.1:8080
+Environment=WEBSSH_WG_FLEETS_JSON=/run/wg_fleets.json
+Environment=WEBSSH_WG_FLEET_HOSTS=/run/wg_fleet_hosts
+Environment=WEBSSH_HOST_CA=/var/lib/wg-fleet/host_ca.pub
+Environment=WEBSSH_REMOTE_USER_HEADER=X-Remote-User
+Environment=WEBSSH_AUDIT_LOG=/var/log/webssh/audit.jsonl
+# Optional: point to an ssh-agent socket or per-fleet keys directory:
+# Environment=SSH_AUTH_SOCK=/run/wg-fleet-ops/ssh-agent.sock
+# Environment=WEBSSH_FLEET_KEYS_DIR=/etc/webssh/keys
+
+ExecStart=/usr/local/bin/webssh
+Restart=on-failure
+RestartSec=3
+
+# Hardening
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadOnlyPaths=/run/wg_fleets.json /run/wg_fleet_hosts /var/lib/wg-fleet/host_ca.pub
+ReadWritePaths=/var/log/webssh
+LogsDirectory=webssh
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+AmbientCapabilities=
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

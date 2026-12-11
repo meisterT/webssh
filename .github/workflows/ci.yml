@@ -1,0 +1,78 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GHOSTTY_COMMIT: 4c725242b7dbe8c77c6e227ef1f9540c5ef17921
+  ZIG_VERSION: 0.16.0
+  CARGO_TERM_COLOR: always
+
+jobs:
+  fmt:
+    name: Format
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --all -- --check
+
+  build-and-test:
+    name: Clippy, Test & Build (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache libghostty-vt
+        id: ghostty-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/libghostty-vt
+          key: libghostty-vt-${{ runner.os }}-${{ runner.arch }}-baseline-${{ env.GHOSTTY_COMMIT }}-${{ env.ZIG_VERSION }}
+
+      - name: Setup Zig
+        if: steps.ghostty-cache.outputs.cache-hit != 'true'
+        uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+
+      - name: Build libghostty-vt from Ghostty
+        if: steps.ghostty-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "${{ runner.temp }}/ghostty" "${{ runner.temp }}/libghostty-vt"
+          git -C "${{ runner.temp }}/ghostty" init
+          git -C "${{ runner.temp }}/ghostty" fetch --depth 1 https://github.com/ghostty-org/ghostty.git "${GHOSTTY_COMMIT}"
+          git -C "${{ runner.temp }}/ghostty" checkout FETCH_HEAD
+          (cd "${{ runner.temp }}/ghostty" && zig build -Demit-lib-vt=true -Doptimize=ReleaseFast -Dcpu=baseline)
+          cp -a "${{ runner.temp }}/ghostty/zig-out/lib/." "${{ runner.temp }}/libghostty-vt/"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Clippy
+        env:
+          LIBGHOSTTY_VT_LIB_DIR: ${{ runner.temp }}/libghostty-vt
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Test
+        env:
+          LIBGHOSTTY_VT_LIB_DIR: ${{ runner.temp }}/libghostty-vt
+        run: cargo test
+
+      - name: Build release binary
+        env:
+          LIBGHOSTTY_VT_LIB_DIR: ${{ runner.temp }}/libghostty-vt
+          LIBGHOSTTY_VT_STATIC: "1"
+        run: cargo build --release --bin webssh
