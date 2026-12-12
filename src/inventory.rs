@@ -138,7 +138,10 @@ impl InventoryManager {
 
     pub async fn list_fleets(&self) -> Vec<FleetSummary> {
         let guard = self.fleets.read().await;
-        guard.values().map(FleetRecord::summary).collect()
+        // Alphabetical, with the synthetic `all` fleet last (shown on the right).
+        let mut list: Vec<FleetSummary> = guard.values().map(FleetRecord::summary).collect();
+        list.sort_by_key(|f| f.name == ALL_HOSTS_FLEET && f.source == "all fleets");
+        list
     }
 
     pub async fn get_fleet(&self, fleet_name: &str) -> Option<FleetRecord> {
@@ -348,6 +351,7 @@ impl InventoryManager {
             }
         }
 
+        add_all_hosts_fleet(&mut fleets);
         fleets
     }
 
@@ -512,6 +516,37 @@ fn merge_fleet_hosts(
             rec.hosts.push(h);
         }
     }
+}
+
+/// Name of the synthetic fleet holding every discovered (non-local) host across all fleets.
+pub const ALL_HOSTS_FLEET: &str = "all";
+
+/// Add the `all` fleet: every host of every discovered fleet, each keeping the SSH settings
+/// (per-fleet key, user) of the fleet it came from. Skipped if a real fleet is named `all`.
+fn add_all_hosts_fleet(fleets: &mut BTreeMap<String, FleetRecord>) {
+    if fleets.contains_key(ALL_HOSTS_FLEET) {
+        return;
+    }
+    let mut seen = BTreeSet::new();
+    let hosts: Vec<HostEntry> = fleets
+        .values()
+        .filter(|f| !f.is_local)
+        .flat_map(|f| f.hosts.iter())
+        .filter(|h| seen.insert(h.alias.clone()))
+        .cloned()
+        .collect();
+    if hosts.is_empty() {
+        return;
+    }
+    fleets.insert(
+        ALL_HOSTS_FLEET.to_string(),
+        FleetRecord {
+            name: ALL_HOSTS_FLEET.to_string(),
+            source: "all fleets".to_string(),
+            is_local: false,
+            hosts,
+        },
+    );
 }
 
 fn match_fleet_from_names(alias: &str, fleet_names: &[String]) -> Option<String> {
@@ -873,7 +908,8 @@ mod tests {
 
         let mgr = InventoryManager::new(Arc::new(cfg));
         let fleets = mgr.scan_files_and_cli();
-        assert_eq!(fleets.len(), 2);
+        assert_eq!(fleets.len(), 3);
+        assert_eq!(fleets.get("all").unwrap().hosts.len(), 4);
 
         let prod = fleets.get("prod").unwrap();
         assert_eq!(prod.hosts.len(), 2);
@@ -946,6 +982,8 @@ mod tests {
         assert_eq!(aliases("northwest"), ["driller.northwest.icpcnet.internal"]);
         // A fleet missing from wg_fleets.json (e.g. removed) is not merged into a served fleet
         assert_eq!(aliases("wg-fleet"), ["ghost.removed.icpcnet.internal"]);
+        // `all` has every host once, across fleets
+        assert_eq!(aliases("all").len(), 4);
         let se = &fleets.get("southeast").unwrap().hosts[0];
         assert_eq!(se.hostname, "fd00::1234");
         // wg_fleets.json's WireGuard listen port is not used as the SSH port
