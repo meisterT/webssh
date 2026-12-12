@@ -151,6 +151,8 @@ pub enum ClientMsg {
     ClosePane {
         session_id: usize,
     },
+    /// Send Ctrl+L to every connected host, regardless of the broadcast scope.
+    ClearScreen,
     ConnectHost {
         target: String,
     },

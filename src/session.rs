@@ -472,6 +472,15 @@ impl FleetRoom {
                 st.fleet.send_raw_bytes(data.as_bytes());
                 return direct_replies;
             }
+            ClientMsg::ClearScreen => {
+                let st = self.state.lock().unwrap();
+                for session in &st.fleet.sessions {
+                    if matches!(session.connection_state(), ConnectionState::Streaming) {
+                        st.fleet.send_raw_bytes_to(session.id, b"\x0c");
+                    }
+                }
+                return direct_replies;
+            }
             ClientMsg::Paste { text } => {
                 // Never log pasted content (could be secrets/passwords).
                 let st = self.state.lock().unwrap();

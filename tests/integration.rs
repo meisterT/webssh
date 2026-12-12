@@ -399,6 +399,33 @@ async fn local_wall_supports_views_broadcast_safe_subset_close_search_and_persis
     .await;
     assert!(empty_search["matches"].as_array().unwrap().is_empty());
 
+    // Mass clear-screen ignores the (empty) broadcast scope and reaches every connected host.
+    // Park `cat` in each shell so the tty echoes the Ctrl+L as a visible `^L`, independent of
+    // which shell the test machine runs.
+    for msg in [
+        json!({ "type": "set_view_mode", "mode": "grid" }),
+        json!({ "type": "set_scope", "scope": { "kind": "all" } }),
+        json!({ "type": "input", "data": "cat\r" }),
+    ] {
+        ws2.send(WsMsg::Text(msg.to_string().into())).await.unwrap();
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    for msg in [
+        json!({ "type": "set_scope", "scope": { "kind": "subset", "ids": [] } }),
+        json!({ "type": "clear_screen" }),
+    ] {
+        ws2.send(WsMsg::Text(msg.to_string().into())).await.unwrap();
+    }
+    let cleared = recv_json_matching(&mut ws2, Duration::from_secs(8), |v| {
+        v["type"] == "frame"
+            && v["scope"]["kind"] == "subset"
+            && v["panes"].as_array().is_some_and(|panes| {
+                panes.len() == 3 && panes.iter().all(|p| pane_text(p).contains("^L"))
+            })
+    })
+    .await;
+    assert_eq!(cleared["scope"]["ids"], json!([]));
+
     let _ = ws2.close(None).await;
     sessions.close_all().await;
     srv.abort();
