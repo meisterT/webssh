@@ -1276,6 +1276,13 @@ fn resize_sessions_to(
             let cur = session.inner.lock().unwrap().pty_size;
             if cur.cols != target.cols || cur.rows != target.rows {
                 fleet.resize_session(id, target, cw, ch);
+                // Resizing queues an in-band size report (`CSI 48 ; rows ; cols ; h ; w t`) when
+                // the app enabled DEC mode 2048. Neovim relies on it and ignores SIGWINCH, so send
+                // it to the PTY now instead of leaving it queued until the next output batch.
+                let replies = session.inner.lock().unwrap().terminal.take_pty_replies();
+                for reply in replies {
+                    fleet.send_raw_bytes_to(id, &reply);
+                }
                 changed = true;
             }
         }
@@ -1625,5 +1632,95 @@ pub fn canonical_room_id(fleet_name: &str, hosts_filter: Option<&[String]>) -> S
             }
         }
         _ => fleet_name.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use async_trait::async_trait;
+    use fleet_transport::{
+        ConnectionSpec, TransportError, TransportEvent, TransportHandle, TransportSession,
+    };
+
+    type SentLog = Arc<Mutex<Vec<Vec<u8>>>>;
+
+    /// Records every write and echoes it back as output, like a PTY in raw-echo mode.
+    struct EchoTransport {
+        sent: SentLog,
+    }
+
+    struct EchoHandle {
+        sent: SentLog,
+        evt_tx: mpsc::UnboundedSender<TransportEvent>,
+    }
+
+    impl TransportHandle for EchoHandle {
+        fn write(&self, data: &[u8]) -> Result<(), TransportError> {
+            self.sent.lock().unwrap().push(data.to_vec());
+            let _ = self.evt_tx.send(TransportEvent::Data(data.to_vec()));
+            Ok(())
+        }
+        fn resize(&self, _size: PtySize) -> Result<(), TransportError> {
+            Ok(())
+        }
+        fn close(&self) -> Result<(), TransportError> {
+            Ok(())
+        }
+    }
+
+    #[async_trait]
+    impl Transport for EchoTransport {
+        async fn connect(
+            &self,
+            _spec: &ConnectionSpec,
+            _initial_size: PtySize,
+        ) -> Result<TransportSession, TransportError> {
+            let (tx, rx) = mpsc::unbounded_channel();
+            let handle = Arc::new(EchoHandle {
+                sent: Arc::clone(&self.sent),
+                evt_tx: tx,
+            });
+            Ok(TransportSession { handle, events: rx })
+        }
+    }
+
+    #[tokio::test]
+    async fn resize_sends_in_band_size_report_immediately() {
+        let sent: SentLog = Arc::new(Mutex::new(Vec::new()));
+        let transport = Arc::new(EchoTransport {
+            sent: Arc::clone(&sent),
+        });
+        let host = HostEntry {
+            alias: "web-01".to_string(),
+            hostname: "web-01.local".to_string(),
+            port: 22,
+            user: "deploy".to_string(),
+            tags: vec![],
+            identity_files: vec![],
+            proxy_jump: vec![],
+            proxy_command: None,
+            user_known_hosts_file: None,
+            keepalive_interval_secs: 30,
+        };
+        let mut fleet = FleetManager::new(transport, vec![host], PtySize::default(), 500).unwrap();
+        fleet.connect_all().await;
+        let id = SessionId(0);
+
+        // The echo enables DEC mode 2048 the way Neovim does at startup.
+        fleet.send_raw_bytes_to(id, b"\x1b[?2048h");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        // Sessions start with `last_output_at` in the past, so this waits for the echo.
+        while fleet.session(id).unwrap().last_output_at().elapsed() > Duration::from_secs(1) {
+            assert!(Instant::now() < deadline, "mode 2048 never applied");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+
+        sent.lock().unwrap().clear();
+        assert!(resize_sessions_to(&fleet, &[id], 960.0, 640.0, 8.0, 16.0));
+        assert_eq!(
+            sent.lock().unwrap().clone(),
+            vec![b"\x1b[48;40;120;640;960t".to_vec()]
+        );
     }
 }
