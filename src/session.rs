@@ -475,7 +475,12 @@ impl FleetRoom {
             ClientMsg::ClearScreen => {
                 let st = self.state.lock().unwrap();
                 for session in &st.fleet.sessions {
-                    if matches!(session.connection_state(), ConnectionState::Streaming) {
+                    // `Streaming` only means recent output; a host at an idle prompt is `Idle`.
+                    // Skip password prompts so the ^L can't end up in a password.
+                    if matches!(
+                        session.connection_state(),
+                        ConnectionState::Idle | ConnectionState::Streaming
+                    ) {
                         st.fleet.send_raw_bytes_to(session.id, b"\x0c");
                     }
                 }

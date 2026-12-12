@@ -409,7 +409,8 @@ async fn local_wall_supports_views_broadcast_safe_subset_close_search_and_persis
     ] {
         ws2.send(WsMsg::Text(msg.to_string().into())).await.unwrap();
     }
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // Let the hosts go quiet: a host with no output for 350ms reports `Idle`, not `Streaming`.
+    tokio::time::sleep(Duration::from_millis(800)).await;
     for msg in [
         json!({ "type": "set_scope", "scope": { "kind": "subset", "ids": [] } }),
         json!({ "type": "clear_screen" }),
