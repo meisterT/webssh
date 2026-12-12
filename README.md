@@ -44,6 +44,8 @@ webssh \
   --audit-log /var/log/webssh/audit.jsonl
 ```
 
+To serve under a sub-path (nginx `location ^~ /webssh/ { proxy_pass http://127.0.0.1:8080/; }`, which strips the prefix), add `--base-path /webssh` (`WEBSSH_BASE_PATH`) so the page builds its asset, API and WebSocket URLs under that prefix.
+
 Optional HTTP inventory endpoint: `--wg-fleet-api http://127.0.0.1:9000` (polls `GET /api/fleets` and `GET /api/fleet/<name>/hosts`).
 
 ### Routes

@@ -83,7 +83,7 @@ async fn index_page(State(state): State<AppState>, headers: HeaderMap) -> Respon
         );
         return (code, "Authentication required\n").into_response();
     }
-    Html(web_assets::INDEX_HTML).into_response()
+    Html(web_assets::render_index(&state.config.base_path)).into_response()
 }
 
 async fn terminal_page(
@@ -101,7 +101,7 @@ async fn terminal_page(
         );
         return (code, "Authentication required\n").into_response();
     }
-    Html(web_assets::INDEX_HTML).into_response()
+    Html(web_assets::render_index(&state.config.base_path)).into_response()
 }
 
 async fn asset_css() -> impl IntoResponse {

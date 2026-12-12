@@ -46,6 +46,7 @@ async fn main() -> anyhow::Result<()> {
         tracing::info!(
             %addr,
             header = %config.remote_user_header,
+            base_path = %config.base_path,
             "webssh listening (upstream proxy auth enabled)"
         );
     }

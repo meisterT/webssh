@@ -138,7 +138,10 @@ impl InventoryManager {
 
     pub async fn list_fleets(&self) -> Vec<FleetSummary> {
         let guard = self.fleets.read().await;
-        guard.values().map(FleetRecord::summary).collect()
+        // Alphabetical, with the synthetic `all` fleet last (shown on the right).
+        let mut list: Vec<FleetSummary> = guard.values().map(FleetRecord::summary).collect();
+        list.sort_by_key(|f| f.name == ALL_HOSTS_FLEET && f.source == "all fleets");
+        list
     }
 
     pub async fn get_fleet(&self, fleet_name: &str) -> Option<FleetRecord> {
@@ -325,15 +328,18 @@ impl InventoryManager {
         } else if hosts_path.is_file()
             && let Ok(content) = fs::read_to_string(hosts_path)
         {
+            // A lone fleet is only the fallback: a name that matches a fleet (or an explicit
+            // `# fleet:` comment) wins, so hosts of other fleets never land in it.
             let default_fleet = if json_fleet_names.len() == 1 {
-                Some(json_fleet_names[0].as_str())
+                Some(json_fleet_names[0].clone())
             } else {
                 None
             };
-            let parsed = parse_hosts_file(&content, default_fleet);
+            let parsed = parse_hosts_file(&content, None);
             for (inferred_fleet, rh) in parsed {
                 let fleet_name = inferred_fleet
                     .or_else(|| match_fleet_from_names(&rh.alias, &json_fleet_names))
+                    .or_else(|| default_fleet.clone())
                     .unwrap_or_else(|| "wg-fleet".to_string());
                 let host = self.materialize_host(rh, &fleet_name);
                 merge_fleet_hosts(
@@ -345,6 +351,7 @@ impl InventoryManager {
             }
         }
 
+        add_all_hosts_fleet(&mut fleets);
         fleets
     }
 
@@ -511,7 +518,44 @@ fn merge_fleet_hosts(
     }
 }
 
+/// Name of the synthetic fleet holding every discovered (non-local) host across all fleets.
+pub const ALL_HOSTS_FLEET: &str = "all";
+
+/// Add the `all` fleet: every host of every discovered fleet, each keeping the SSH settings
+/// (per-fleet key, user) of the fleet it came from. Skipped if a real fleet is named `all`.
+fn add_all_hosts_fleet(fleets: &mut BTreeMap<String, FleetRecord>) {
+    if fleets.contains_key(ALL_HOSTS_FLEET) {
+        return;
+    }
+    let mut seen = BTreeSet::new();
+    let hosts: Vec<HostEntry> = fleets
+        .values()
+        .filter(|f| !f.is_local)
+        .flat_map(|f| f.hosts.iter())
+        .filter(|h| seen.insert(h.alias.clone()))
+        .cloned()
+        .collect();
+    if hosts.is_empty() {
+        return;
+    }
+    fleets.insert(
+        ALL_HOSTS_FLEET.to_string(),
+        FleetRecord {
+            name: ALL_HOSTS_FLEET.to_string(),
+            source: "all fleets".to_string(),
+            is_local: false,
+            hosts,
+        },
+    );
+}
+
 fn match_fleet_from_names(alias: &str, fleet_names: &[String]) -> Option<String> {
+    // wg-fleet names hosts `<host>.<fleet>.<domain>`: the fleet is the second label.
+    if let Some(second) = alias.split('.').nth(1)
+        && let Some(f) = fleet_names.iter().find(|f| f.as_str() == second)
+    {
+        return Some(f.clone());
+    }
     for f in fleet_names {
         if alias.ends_with(&format!(".{f}")) || alias.starts_with(&format!("{f}-")) {
             return Some(f.clone());
@@ -864,7 +908,8 @@ mod tests {
 
         let mgr = InventoryManager::new(Arc::new(cfg));
         let fleets = mgr.scan_files_and_cli();
-        assert_eq!(fleets.len(), 2);
+        assert_eq!(fleets.len(), 3);
+        assert_eq!(fleets.get("all").unwrap().hosts.len(), 4);
 
         let prod = fleets.get("prod").unwrap();
         assert_eq!(prod.hosts.len(), 2);
@@ -879,5 +924,79 @@ mod tests {
         assert_eq!(stg.hosts[0].hostname, "10.99.1.10");
         assert_eq!(stg.hosts[0].user, "deploy");
         assert!(stg.hosts[0].tags.contains(&"canary".to_string()));
+    }
+
+    #[test]
+    fn assigns_wg_fleet_hosts_to_fleets_by_fqdn() {
+        let dir = tempfile::tempdir().unwrap();
+        let fleets_json = dir.path().join("wg_fleets.json");
+        let hosts_file = dir.path().join("wg_fleet_hosts");
+
+        // The layouts wg-fleet's hooks/fleets_file.py and hooks/hosts_file.py write
+        fs::write(
+            &fleets_json,
+            r#"{
+                "version": 1,
+                "user_ca_keys": ["ssh-ed25519 AAAA ca"],
+                "fleets": {
+                    "northwest": { "static": false, "interface": "wg-nw", "port": 51820,
+                                   "subnet": "fd00::/64", "ip6": "fd00::1", "node": "nw",
+                                   "admin_principals": ["node:nw"] },
+                    "southeast": { "static": true, "interface": "wg-se", "port": 51821,
+                                   "subnet": "fd01::/64", "ip6": "fd01::1",
+                                   "admin_principals": ["node:*"] }
+                }
+            }"#,
+        )
+        .unwrap();
+        fs::write(
+            &hosts_file,
+            "fd00::1234 excavator.southeast.icpcnet.internal a12.southeast.icpcnet.internal\n\
+             fd00::5678 driller.northwest.icpcnet.internal\n\
+             fd00::9abc digger.southeast.icpcnet.internal\n\
+             fd00::dead ghost.removed.icpcnet.internal\n",
+        )
+        .unwrap();
+
+        let mut cfg = ServerConfig::for_testing();
+        cfg.wg_fleets_json = fleets_json;
+        cfg.wg_fleet_hosts = hosts_file;
+        let fleets = InventoryManager::new(Arc::new(cfg)).scan_files_and_cli();
+
+        let aliases = |name: &str| -> Vec<String> {
+            fleets
+                .get(name)
+                .unwrap()
+                .hosts
+                .iter()
+                .map(|h| h.alias.clone())
+                .collect()
+        };
+        assert_eq!(
+            aliases("southeast"),
+            [
+                "excavator.southeast.icpcnet.internal",
+                "digger.southeast.icpcnet.internal"
+            ]
+        );
+        assert_eq!(aliases("northwest"), ["driller.northwest.icpcnet.internal"]);
+        // A fleet missing from wg_fleets.json (e.g. removed) is not merged into a served fleet
+        assert_eq!(aliases("wg-fleet"), ["ghost.removed.icpcnet.internal"]);
+        // `all` has every host once, across fleets
+        assert_eq!(aliases("all").len(), 4);
+        let se = &fleets.get("southeast").unwrap().hosts[0];
+        assert_eq!(se.hostname, "fd00::1234");
+        // wg_fleets.json's WireGuard listen port is not used as the SSH port
+        assert_ne!(se.port, 51821);
+    }
+
+    #[test]
+    fn single_fleet_is_only_a_fallback() {
+        let names = vec!["only".to_string()];
+        assert_eq!(
+            match_fleet_from_names("h.only.example", &names).as_deref(),
+            Some("only")
+        );
+        assert_eq!(match_fleet_from_names("h.other.example", &names), None);
     }
 }
