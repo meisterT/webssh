@@ -82,6 +82,11 @@ pub struct ServerConfig {
     )]
     pub remote_user_header: String,
 
+    /// URL path prefix when served under a sub-path by a reverse proxy that strips it
+    /// (e.g. `/webssh` for `location /webssh/ { proxy_pass http://127.0.0.1:8080/; }`).
+    #[arg(long, env = "WEBSSH_BASE_PATH", default_value = "", value_parser = parse_base_path)]
+    pub base_path: String,
+
     /// Disable upstream auth header check for local development (authenticates as 'dev').
     #[arg(long, env = "WEBSSH_DEV_NO_AUTH")]
     pub dev_no_auth: bool,
@@ -144,6 +149,7 @@ impl ServerConfig {
             fleet_keys_dir: None,
             no_ssh_agent: true,
             remote_user_header: "X-Remote-User".to_string(),
+            base_path: String::new(),
             dev_no_auth: false,
             allowed_origins: Vec::new(),
             max_sessions: 16,
@@ -153,5 +159,51 @@ impl ServerConfig {
             fps: 40,
             audit_log: None,
         }
+    }
+}
+
+/// Normalize `--base-path` to `""` or `/seg[/seg...]` (no trailing slash). Only URL-safe,
+/// HTML-safe characters are accepted because the value is embedded into the served page.
+pub fn parse_base_path(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    let with_slash = if trimmed.starts_with('/') {
+        trimmed.to_string()
+    } else {
+        format!("/{trimmed}")
+    };
+    let valid = with_slash[1..].split('/').all(|seg| {
+        !seg.is_empty()
+            && seg != "."
+            && seg != ".."
+            && seg
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '~'))
+    });
+    if !valid {
+        return Err(format!(
+            "invalid base path '{raw}': use segments of [A-Za-z0-9._~-], e.g. /webssh"
+        ));
+    }
+    Ok(with_slash)
+}
+
+#[cfg(test)]
+mod base_path_tests {
+    use super::parse_base_path;
+
+    #[test]
+    fn normalizes_and_validates() {
+        assert_eq!(parse_base_path("").unwrap(), "");
+        assert_eq!(parse_base_path("/").unwrap(), "");
+        assert_eq!(parse_base_path("webssh").unwrap(), "/webssh");
+        assert_eq!(parse_base_path("/webssh/").unwrap(), "/webssh");
+        assert_eq!(parse_base_path("/ops/webssh").unwrap(), "/ops/webssh");
+        assert!(parse_base_path("/we\"bssh").is_err());
+        assert!(parse_base_path("/a//b").is_err());
+        assert!(parse_base_path("/../x").is_err());
+        assert!(parse_base_path("/a b").is_err());
     }
 }

@@ -5,7 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>webssh — Multi-Host SSH Terminal Wall</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%231a1b26'/%3E%3Cpath d='M7 11l6 5-6 5M16 21h9' stroke='%237aa2f7' stroke-width='3' stroke-linecap='round' stroke-linejoin='round' fill='none'/%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="/assets/style.css" />
+  <meta name="webssh-base" content="{{BASE}}" />
+  <link rel="stylesheet" href="{{BASE}}/assets/style.css" />
 </head>
 <body>
   <!-- Landing / Fleet Picker View -->
@@ -60,7 +61,7 @@
   <div id="wall-view" class="view hidden">
     <header id="hud-bar" class="hud-bar">
       <div class="hud-group hud-left">
-        <a href="/" class="btn btn-icon" title="Back to fleet dashboard">&larr;</a>
+        <a href="{{BASE}}/" class="btn btn-icon" title="Back to fleet dashboard">&larr;</a>
         <span id="hud-fleet-name" class="fleet-title">fleet</span>
         <span id="hud-clients" class="pill pill-muted" title="Connected admins">1</span>
         <span id="hud-readonly-badge" class="pill pill-warn hidden" title="Read-only observer mode">OBSERVER</span>
@@ -181,6 +182,6 @@
 
   <div id="toast-container" class="toast-container"></div>
 
-  <script src="/assets/app.js"></script>
+  <script src="{{BASE}}/assets/app.js"></script>
 </body>
 </html>

@@ -1,6 +1,9 @@
 (() => {
   "use strict";
 
+  // URL prefix when served under a sub-path behind a reverse proxy (e.g. "/webssh"); "" at the root.
+  const BASE = (document.querySelector('meta[name="webssh-base"]')?.content || "").replace(/\/+$/, "");
+
   const FONT_STACK = '"JetBrains Mono", "Fira Code", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
 
   const state = {
@@ -91,7 +94,10 @@
   function route() {
     applyTheme(state.theme);
     measureFontMetrics();
-    const m = window.location.pathname.match(/^\/terminal\/([^/]+)\/?$/);
+    const path = window.location.pathname.startsWith(BASE + "/")
+      ? window.location.pathname.slice(BASE.length)
+      : window.location.pathname;
+    const m = path.match(/^\/terminal\/([^/]+)\/?$/);
     if (m) {
       state.fleet = decodeURIComponent(m[1]);
       const params = new URLSearchParams(window.location.search);
@@ -118,7 +124,7 @@
       const hosts = raw.split(/[,\s]+/).map((s) => s.trim()).filter(Boolean);
       if (!hosts.length) return;
       const ro = document.getElementById("dash-readonly-toggle").checked ? "&readonly=1" : "";
-      window.location.href = `/terminal/adhoc?hosts=${encodeURIComponent(hosts.join(","))}${ro}`;
+      window.location.href = `${BASE}/terminal/adhoc?hosts=${encodeURIComponent(hosts.join(","))}${ro}`;
     });
     loadDashboardData();
   }
@@ -126,9 +132,9 @@
   async function loadDashboardData() {
     try {
       const [meRes, fleetsRes, sessionsRes] = await Promise.all([
-        fetch("/api/me"),
-        fetch("/api/fleets"),
-        fetch("/api/sessions"),
+        fetch(`${BASE}/api/me`),
+        fetch(`${BASE}/api/fleets`),
+        fetch(`${BASE}/api/sessions`),
       ]);
       if (meRes.ok) {
         const me = await meRes.json();
@@ -158,8 +164,8 @@
         ? [s.room_id.slice(0, s.room_id.indexOf(":")), s.room_id.slice(s.room_id.indexOf(":") + 1)]
         : [s.fleet_name, null];
       const baseUrl = hostPart
-        ? `/terminal/${encodeURIComponent(fleetPart)}?hosts=${encodeURIComponent(hostPart)}`
-        : `/terminal/${encodeURIComponent(fleetPart)}`;
+        ? `${BASE}/terminal/${encodeURIComponent(fleetPart)}?hosts=${encodeURIComponent(hostPart)}`
+        : `${BASE}/terminal/${encodeURIComponent(fleetPart)}`;
       const roUrl = baseUrl + (baseUrl.includes("?") ? "&readonly=1" : "?readonly=1");
       card.innerHTML = `
         <div class="card-head">
@@ -228,7 +234,7 @@
       openAll.textContent = `Open All (${f.host_count})`;
       openAll.addEventListener("click", () => {
         const ro = document.getElementById("dash-readonly-toggle").checked ? "?readonly=1" : "";
-        window.location.href = `/terminal/${encodeURIComponent(f.name)}${ro}`;
+        window.location.href = `${BASE}/terminal/${encodeURIComponent(f.name)}${ro}`;
       });
 
       const openSub = document.createElement("button");
@@ -242,7 +248,7 @@
         if (!selSet.size) return;
         const list = Array.from(selSet).join(",");
         const ro = document.getElementById("dash-readonly-toggle").checked ? "&readonly=1" : "";
-        window.location.href = `/terminal/${encodeURIComponent(f.name)}?hosts=${encodeURIComponent(list)}${ro}`;
+        window.location.href = `${BASE}/terminal/${encodeURIComponent(f.name)}?hosts=${encodeURIComponent(list)}${ro}`;
       });
 
       actions.appendChild(openAll);
@@ -295,7 +301,7 @@
     if (state.hostsParam) params.set("hosts", state.hostsParam);
     if (state.readOnly) params.set("readonly", "1");
     const qs = params.toString();
-    const url = `${proto}//${window.location.host}/ws/${encodeURIComponent(state.fleet)}${qs ? "?" + qs : ""}`;
+    const url = `${proto}//${window.location.host}${BASE}/ws/${encodeURIComponent(state.fleet)}${qs ? "?" + qs : ""}`;
 
     const banner = document.getElementById("conn-banner");
     const ws = new WebSocket(url);
