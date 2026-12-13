@@ -27,15 +27,30 @@
     searchOpen: false,
     // Help state
     helpOpen: false,
-    // Host key challenge currently displayed
+    // Group members modal state
+    groupModalOpen: false,
+    groupModalMemberIds: [],
+    // Host sidebar state (null = auto: open in Focus, closed in Grid/Merge)
+    sidebarOpen: null,
+    sidebarMode: localStorage.getItem("webssh_sidebar_mode") || "list",
+    sidebarSearch: "",
+    sidebarTag: "",
+    lastSidebarSig: "",
+    commonDomainSuffix: "",
+    problemJumpIdx: -1,
+    // Host key challenges currently displayed
     activeHostKeyId: null,
+    pendingHostKeys: [],
+    selectedHostKeyIds: new Set(),
+    lastHostKeySig: "",
     // Selection state per pane: { sessionId, anchorCol, anchorRow, focusCol, focusRow, dragging }
     selection: null,
     // Mounted pane DOM nodes keyed by sessionId
     paneNodes: new Map(),
     lastGridKey: "",
-    // Dashboard subset selection per fleet
+    // Dashboard subset selection & filter per fleet
     dashSelectedHosts: new Map(),
+    dashFilterText: new Map(),
   };
 
   if (Number.isNaN(state.fontSize) || state.fontSize < 10 || state.fontSize > 24) {
@@ -210,21 +225,114 @@
       src.textContent = `Source: ${f.source}`;
       card.appendChild(src);
 
+      const suffix = computeCommonDomainSuffix(f.hosts.map((h) => h.alias));
+      const allTags = Array.from(new Set(f.hosts.flatMap((h) => h.tags || []))).sort();
+
       const chips = document.createElement("div");
       chips.className = "host-chips";
-      for (const h of f.hosts) {
-        const chip = document.createElement("span");
-        chip.className = "host-chip" + (selSet.has(h.alias) ? " selected" : "");
-        chip.textContent = h.alias;
-        chip.title = `${h.user}@${h.hostname}:${h.port}${h.tags.length ? " [" + h.tags.join(", ") + "]" : ""}`;
-        chip.addEventListener("click", () => {
-          if (selSet.has(h.alias)) selSet.delete(h.alias);
-          else selSet.add(h.alias);
-          chip.classList.toggle("selected");
+
+      function matchHost(h, query) {
+        if (!query) return true;
+        const q = query.toLowerCase();
+        const shortN = shortAlias(h.alias, suffix).toLowerCase();
+        const fullN = h.alias.toLowerCase();
+        if (q.includes("*") || q.includes("?")) {
+          const re = new RegExp("^" + q.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".") + "$", "i");
+          return re.test(shortN) || re.test(fullN);
+        }
+        return shortN.includes(q) || fullN.includes(q) || (h.hostname || "").toLowerCase().includes(q)
+          || (h.tags || []).some((t) => ("@" + t.toLowerCase()).includes(q));
+      }
+
+      function renderChips() {
+        const q = (state.dashFilterText.get(f.name) || "").trim();
+        chips.innerHTML = "";
+        for (const h of f.hosts) {
+          if (!matchHost(h, q)) continue;
+          const chip = document.createElement("span");
+          chip.className = "host-chip" + (selSet.has(h.alias) ? " selected" : "");
+          chip.textContent = shortAlias(h.alias, suffix);
+          chip.title = `${h.alias} (${h.user}@${h.hostname}:${h.port})${h.tags.length ? " [" + h.tags.join(", ") + "]" : ""}`;
+          chip.addEventListener("click", () => {
+            if (selSet.has(h.alias)) selSet.delete(h.alias);
+            else selSet.add(h.alias);
+            chip.classList.toggle("selected");
+            updateSubsetBtn();
+          });
+          chips.appendChild(chip);
+        }
+        if (!chips.children.length) {
+          chips.innerHTML = `<span class="muted" style="padding:4px;font-size:11.5px">No matching hosts</span>`;
+        }
+      }
+
+      if (f.hosts.length > 8) {
+        const filterBar = document.createElement("div");
+        filterBar.className = "dash-filter-bar";
+
+        const filterRow = document.createElement("div");
+        filterRow.className = "dash-filter-row";
+        const filterInput = document.createElement("input");
+        filterInput.type = "text";
+        filterInput.className = "dash-filter-input";
+        filterInput.placeholder = "Filter hosts or glob (e.g. web-0*, @tag)...";
+        filterInput.value = state.dashFilterText.get(f.name) || "";
+        filterInput.addEventListener("input", () => {
+          state.dashFilterText.set(f.name, filterInput.value);
+          renderChips();
+        });
+
+        const selFilteredBtn = document.createElement("button");
+        selFilteredBtn.type = "button";
+        selFilteredBtn.className = "btn btn-xs";
+        selFilteredBtn.textContent = "Select Shown";
+        selFilteredBtn.addEventListener("click", () => {
+          const q = (state.dashFilterText.get(f.name) || "").trim();
+          for (const h of f.hosts) {
+            if (matchHost(h, q)) selSet.add(h.alias);
+          }
+          renderChips();
           updateSubsetBtn();
         });
-        chips.appendChild(chip);
+
+        const clearBtn = document.createElement("button");
+        clearBtn.type = "button";
+        clearBtn.className = "btn btn-xs";
+        clearBtn.textContent = "Clear";
+        clearBtn.addEventListener("click", () => {
+          selSet.clear();
+          renderChips();
+          updateSubsetBtn();
+        });
+
+        filterRow.appendChild(filterInput);
+        filterRow.appendChild(selFilteredBtn);
+        filterRow.appendChild(clearBtn);
+        filterBar.appendChild(filterRow);
+
+        if (allTags.length) {
+          const tagRow = document.createElement("div");
+          tagRow.className = "dash-tag-row";
+          for (const tag of allTags) {
+            const tBtn = document.createElement("button");
+            tBtn.type = "button";
+            tBtn.className = "sidebar-tag-chip";
+            tBtn.textContent = `+ @${tag}`;
+            tBtn.addEventListener("click", () => {
+              for (const h of f.hosts) {
+                if ((h.tags || []).includes(tag)) selSet.add(h.alias);
+              }
+              renderChips();
+              updateSubsetBtn();
+            });
+            tagRow.appendChild(tBtn);
+          }
+          filterBar.appendChild(tagRow);
+        }
+
+        card.appendChild(filterBar);
       }
+
       card.appendChild(chips);
 
       const actions = document.createElement("div");
@@ -243,6 +351,7 @@
         openSub.textContent = `Open Selected (${selSet.size})`;
         openSub.disabled = selSet.size === 0;
       }
+      renderChips();
       updateSubsetBtn();
       openSub.addEventListener("click", () => {
         if (!selSet.size) return;
@@ -264,12 +373,79 @@
     }[c]));
   }
 
+  /**
+   * Find the longest common dot-separated domain suffix across >=2 hostnames
+   * (e.g. ".greece.seerc.internal") while keeping at least 1 leading label per host.
+   */
+  function computeCommonDomainSuffix(names) {
+    if (!names || names.length < 2) return "";
+    const split = names.map((n) => String(n || "").split("."));
+    if (split.some((parts) => parts.length < 2)) return "";
+    const minExtra = Math.min(...split.map((p) => p.length - 1));
+    if (minExtra < 1) return "";
+    const common = [];
+    for (let i = 1; i <= minExtra; i++) {
+      const seg = split[0][split[0].length - i];
+      if (seg && split.every((p) => p[p.length - i] === seg)) {
+        common.unshift(seg);
+      } else {
+        break;
+      }
+    }
+    return common.length ? "." + common.join(".") : "";
+  }
+
+  function shortAlias(alias, suffix = state.commonDomainSuffix) {
+    if (!alias || !suffix) return alias || "";
+    if (alias.endsWith(suffix) && alias.length > suffix.length) {
+      return alias.slice(0, alias.length - suffix.length);
+    }
+    return alias;
+  }
+
+  function applyReadOnlyUi() {
+    const ro = state.readOnly;
+    document.getElementById("wall-view").classList.toggle("is-readonly", ro);
+    document.getElementById("hud-readonly-badge").classList.toggle("hidden", !ro);
+    const disableIds = [
+      "hud-scope-btn",
+      "hud-reconnect-btn",
+      "hud-diff-btn",
+      "hud-norm-btn",
+      "hud-next-problem-btn",
+      "page-prev",
+      "page-next",
+      "sidebar-invert-btn",
+      "sidebar-reset-btn",
+      "group-target-all",
+    ];
+    for (const id of disableIds) {
+      const el = document.getElementById(id);
+      if (el) el.disabled = ro;
+    }
+    document.querySelectorAll(".seg-btn[data-view], .filter-pill[data-filter]").forEach((el) => {
+      el.disabled = ro;
+    });
+  }
+
   // ==================== TERMINAL WALL ====================
   function initWall() {
     document.getElementById("hud-fleet-name").textContent = state.fleet;
+    applyReadOnlyUi();
     wireHudEvents();
+    wireSidebarEvents();
     wireModals();
     wireGlobalKeyboardAndClipboard();
+    window.addEventListener("mouseup", () => {
+      if (state.selection && state.selection.dragging) {
+        state.selection.dragging = false;
+        const s = state.selection;
+        if (s.anchorCol === s.focusCol && s.anchorRow === s.focusRow) {
+          state.selection = null;
+          if (state.frame) renderAllCanvases();
+        }
+      }
+    });
     window.addEventListener("resize", () => {
       sendViewport();
       if (state.frame) renderAllCanvases();
@@ -344,7 +520,7 @@
         state.hello = msg;
         state.readOnly = Boolean(msg.read_only);
         document.getElementById("hud-fleet-name").textContent = msg.room_id || msg.fleet;
-        document.getElementById("hud-readonly-badge").classList.toggle("hidden", !state.readOnly);
+        applyReadOnlyUi();
         sendViewport();
         break;
       case "frame":
@@ -369,7 +545,42 @@
   }
 
   // ==================== HUD & MODALS ====================
+  function toggleSidebar() {
+    const currentlyShown = isSidebarVisible(state.frame);
+    state.sidebarOpen = !currentlyShown;
+    state.lastSidebarSig = "";
+    if (state.frame) {
+      renderFrame(state.frame);
+    }
+    sendViewport();
+  }
+
+  function isSidebarVisible(frame) {
+    if (!frame) return Boolean(state.sidebarOpen);
+    if (frame.zoomed != null) return false;
+    if (state.sidebarOpen !== null) return state.sidebarOpen;
+    return frame.view_mode === "focus";
+  }
+
+  function jumpToNextProblem() {
+    if (!state.frame || state.readOnly) return;
+    const problems = state.frame.sessions.filter(
+      (s) => (s.exit_code != null && s.exit_code !== 0) || s.waiting_password || s.is_outlier || s.state === "disconnected"
+    );
+    if (!problems.length) {
+      showToast("No problem hosts found");
+      return;
+    }
+    state.problemJumpIdx = (state.problemJumpIdx + 1) % problems.length;
+    const target = problems[state.problemJumpIdx];
+    wsSend({ type: "focus", session_id: target.id });
+    showToast(`Focused ${shortAlias(target.alias)} (${state.problemJumpIdx + 1}/${problems.length})`);
+  }
+
   function wireHudEvents() {
+    document.getElementById("hud-sidebar-btn").addEventListener("click", toggleSidebar);
+    document.getElementById("hud-next-problem-btn").addEventListener("click", jumpToNextProblem);
+
     document.querySelectorAll(".seg-btn[data-view]").forEach((btn) => {
       btn.addEventListener("click", () => {
         wsSend({ type: "set_view_mode", mode: btn.dataset.view });
@@ -407,6 +618,48 @@
     document.getElementById("hud-font-inc").addEventListener("click", () => adjustFontSize(1));
     document.getElementById("hud-theme-btn").addEventListener("click", toggleTheme);
     document.getElementById("hud-help-btn").addEventListener("click", () => toggleHelp(true));
+  }
+
+  function wireSidebarEvents() {
+    document.querySelectorAll(".sidebar-mode-seg .seg-btn[data-sbmode]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.sbmode === state.sidebarMode);
+      btn.addEventListener("click", () => {
+        state.sidebarMode = btn.dataset.sbmode;
+        localStorage.setItem("webssh_sidebar_mode", state.sidebarMode);
+        document.querySelectorAll(".sidebar-mode-seg .seg-btn[data-sbmode]").forEach((b) => {
+          b.classList.toggle("active", b.dataset.sbmode === state.sidebarMode);
+        });
+        state.lastSidebarSig = "";
+        if (state.frame) renderFilmstrip(document.getElementById("filmstrip"), state.frame);
+      });
+    });
+
+    const searchInput = document.getElementById("sidebar-search");
+    searchInput.addEventListener("input", () => {
+      state.sidebarSearch = searchInput.value.trim().toLowerCase();
+      state.lastSidebarSig = "";
+      if (state.frame) renderFilmstrip(document.getElementById("filmstrip"), state.frame);
+    });
+    searchInput.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        searchInput.value = "";
+        state.sidebarSearch = "";
+        searchInput.blur();
+        state.lastSidebarSig = "";
+        if (state.frame) renderFilmstrip(document.getElementById("filmstrip"), state.frame);
+      }
+    });
+
+    document.getElementById("sidebar-invert-btn").addEventListener("click", () => {
+      if (!state.frame || state.readOnly) return;
+      const inverted = state.frame.sessions.filter((s) => !s.is_targeted).map((s) => s.id);
+      wsSend({ type: "set_scope", scope: { kind: "subset", ids: inverted } });
+    });
+
+    document.getElementById("sidebar-reset-btn").addEventListener("click", () => {
+      if (state.readOnly) return;
+      wsSend({ type: "set_scope", scope: { kind: "all" } });
+    });
   }
 
   function wireModals() {
@@ -459,6 +712,36 @@
     document.getElementById("hk-trust-save").addEventListener("click", () => sendHostKeyReply("trust_and_save"));
     document.getElementById("hk-trust-once").addEventListener("click", () => sendHostKeyReply("trust_once"));
     document.getElementById("hk-reject").addEventListener("click", () => sendHostKeyReply("reject"));
+    document.getElementById("hk-select-all").addEventListener("change", (e) => {
+      const checked = e.target.checked;
+      state.selectedHostKeyIds.clear();
+      if (checked) {
+        for (const ch of state.pendingHostKeys) state.selectedHostKeyIds.add(ch.challenge_id);
+      }
+      state.lastHostKeySig = "";
+      if (state.frame) syncHostKeyModal(state.frame.pending_host_keys);
+    });
+
+    // Merge Group Members Modal
+    const groupModal = document.getElementById("group-modal");
+    const groupSearch = document.getElementById("group-member-search");
+    document.getElementById("group-modal-close").addEventListener("click", closeGroupModal);
+    groupModal.addEventListener("click", (e) => {
+      if (e.target === groupModal) closeGroupModal();
+    });
+    groupSearch.addEventListener("input", () => renderGroupMemberList());
+    groupSearch.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeGroupModal();
+      }
+    });
+    document.getElementById("group-target-all").addEventListener("click", () => {
+      if (state.readOnly || !state.groupModalMemberIds.length) return;
+      wsSend({ type: "set_scope", scope: { kind: "subset", ids: state.groupModalMemberIds } });
+      showToast(`Targeted ${state.groupModalMemberIds.length} host(s) in group`);
+      closeGroupModal();
+    });
 
     // Help Modal
     const helpModal = document.getElementById("help-modal");
@@ -576,8 +859,8 @@
     for (const m of matches) {
       const btn = document.createElement("button");
       btn.className = "btn btn-sm";
-      btn.textContent = `${m.host_alias} (${m.match_count})`;
-      btn.title = m.sample_lines.map(([ln, txt]) => `L${ln + 1}: ${txt}`).join("\n");
+      btn.textContent = `${shortAlias(m.host_alias)} (${m.match_count})`;
+      btn.title = `${m.host_alias}\n` + m.sample_lines.map(([ln, txt]) => `L${ln + 1}: ${txt}`).join("\n");
       btn.addEventListener("click", () => {
         wsSend({ type: "focus", session_id: m.session_id });
       });
@@ -590,35 +873,182 @@
     document.getElementById("help-modal").classList.toggle("hidden", !open);
   }
 
+  function openGroupModal(memberIds) {
+    state.groupModalOpen = true;
+    state.groupModalMemberIds = memberIds.slice();
+    const modal = document.getElementById("group-modal");
+    const input = document.getElementById("group-member-search");
+    document.getElementById("group-modal-title").textContent = `Merged Group (${memberIds.length} hosts)`;
+    document.getElementById("group-modal-sub").textContent = state.commonDomainSuffix
+      ? `Common suffix stripped: ${state.commonDomainSuffix}`
+      : "Identical normalized terminal output";
+    document.getElementById("group-target-all").disabled = state.readOnly;
+    input.value = "";
+    renderGroupMemberList();
+    modal.classList.remove("hidden");
+    input.focus();
+  }
+
+  function closeGroupModal() {
+    state.groupModalOpen = false;
+    document.getElementById("group-modal").classList.add("hidden");
+  }
+
+  function renderGroupMemberList() {
+    const list = document.getElementById("group-member-list");
+    list.innerHTML = "";
+    if (!state.frame) return;
+    const metaById = new Map(state.frame.sessions.map((s) => [s.id, s]));
+    const q = (document.getElementById("group-member-search").value || "").trim().toLowerCase();
+    const members = state.groupModalMemberIds
+      .map((id) => metaById.get(id))
+      .filter((m) => {
+        if (!m) return false;
+        if (!q) return true;
+        return m.alias.toLowerCase().includes(q)
+          || shortAlias(m.alias).toLowerCase().includes(q)
+          || (m.hostname || "").toLowerCase().includes(q)
+          || (m.tags || []).some((t) => ("@" + t.toLowerCase()).includes(q));
+      });
+
+    if (!members.length) {
+      list.innerHTML = `<div class="muted" style="padding:10px">No matching hosts in group</div>`;
+      return;
+    }
+
+    for (const m of members) {
+      const row = document.createElement("div");
+      row.className = "group-member-row";
+      row.title = `${m.alias} (${m.user}@${m.hostname}:${m.port})`;
+      row.innerHTML = `
+        <span class="group-member-name">${escapeHtml(shortAlias(m.alias))}</span>
+        <span class="group-member-acts">
+          <button type="button" class="btn btn-xs gm-focus" ${state.readOnly ? "disabled" : ""}>Focus</button>
+          <button type="button" class="btn btn-xs gm-excl" ${state.readOnly ? "disabled" : ""}>Exclude</button>
+        </span>
+      `;
+      row.querySelector(".gm-focus").addEventListener("click", () => {
+        wsSend({ type: "focus", session_id: m.id });
+        wsSend({ type: "set_view_mode", mode: "focus" });
+        closeGroupModal();
+      });
+      row.querySelector(".gm-excl").addEventListener("click", () => {
+        const remaining = state.frame.sessions.filter((s) => s.id !== m.id).map((s) => s.id);
+        wsSend({ type: "set_scope", scope: { kind: "subset", ids: remaining } });
+        showToast(`Excluded ${shortAlias(m.alias)} from broadcast`);
+        closeGroupModal();
+      });
+      list.appendChild(row);
+    }
+  }
+
   function syncHostKeyModal(pending) {
     const modal = document.getElementById("hostkey-modal");
     if (!pending || !pending.length) {
       state.activeHostKeyId = null;
+      state.pendingHostKeys = [];
+      state.selectedHostKeyIds.clear();
+      state.lastHostKeySig = "";
       modal.classList.add("hidden");
       return;
     }
-    const ch = pending[0];
-    state.activeHostKeyId = ch.challenge_id;
-    document.getElementById("hk-host").textContent = `${ch.host}:${ch.port}`;
-    document.getElementById("hk-fp").textContent = ch.fingerprint;
+
+    const sig = pending.map((c) => `${c.challenge_id}:${c.host}:${c.port}`).join("|")
+      + `::${Array.from(state.selectedHostKeyIds).sort((a, b) => a - b).join(",")}`;
+    state.pendingHostKeys = pending;
+    state.activeHostKeyId = pending[0].challenge_id;
+
+    // Auto-select any newly arrived challenges
+    for (const ch of pending) {
+      if (!state.lastHostKeySig.includes(`${ch.challenge_id}:`)) {
+        state.selectedHostKeyIds.add(ch.challenge_id);
+      }
+    }
+    // Prune resolved IDs
+    const liveIds = new Set(pending.map((c) => c.challenge_id));
+    for (const id of Array.from(state.selectedHostKeyIds)) {
+      if (!liveIds.has(id)) state.selectedHostKeyIds.delete(id);
+    }
+
+    const isBatch = pending.length > 1;
+    const countPill = document.getElementById("hk-pending-count");
+    const selAllWrap = document.getElementById("hk-select-all-wrap");
+    const singleBox = document.getElementById("hk-single-details");
+    const batchBox = document.getElementById("hk-batch-list");
+
+    countPill.classList.toggle("hidden", !isBatch);
+    selAllWrap.classList.toggle("hidden", !isBatch);
+    singleBox.classList.toggle("hidden", isBatch);
+    batchBox.classList.toggle("hidden", !isBatch);
+
+    if (isBatch) {
+      countPill.textContent = `${pending.length} pending`;
+      const selCount = state.selectedHostKeyIds.size;
+      document.getElementById("hk-select-all").checked = selCount === pending.length;
+      document.getElementById("hk-trust-save").textContent = `Trust & Save (${selCount})`;
+      document.getElementById("hk-trust-once").textContent = `Trust Once (${selCount})`;
+      document.getElementById("hk-reject").textContent = `Reject (${selCount})`;
+
+      if (sig !== state.lastHostKeySig) {
+        batchBox.innerHTML = "";
+        for (const ch of pending) {
+          const row = document.createElement("label");
+          row.className = "hk-batch-row";
+          const checked = state.selectedHostKeyIds.has(ch.challenge_id);
+          row.innerHTML = `
+            <span class="hk-batch-left">
+              <input type="checkbox" ${checked ? "checked" : ""} ${state.readOnly ? "disabled" : ""} />
+              <span class="hk-batch-host">${escapeHtml(shortAlias(ch.host))}:${ch.port}</span>
+            </span>
+            <code class="hk-batch-fp" title="${escapeHtml(ch.fingerprint)}">${escapeHtml(ch.fingerprint)}</code>
+          `;
+          row.querySelector("input").addEventListener("change", (e) => {
+            if (e.target.checked) state.selectedHostKeyIds.add(ch.challenge_id);
+            else state.selectedHostKeyIds.delete(ch.challenge_id);
+            state.lastHostKeySig = "";
+            syncHostKeyModal(state.pendingHostKeys);
+          });
+          batchBox.appendChild(row);
+        }
+      }
+    } else {
+      const ch = pending[0];
+      document.getElementById("hk-host").textContent = `${ch.host}:${ch.port}`;
+      document.getElementById("hk-fp").textContent = ch.fingerprint;
+      document.getElementById("hk-trust-save").textContent = "Trust & Save";
+      document.getElementById("hk-trust-once").textContent = "Trust Once";
+      document.getElementById("hk-reject").textContent = "Reject";
+    }
+
+    state.lastHostKeySig = pending.map((c) => `${c.challenge_id}:${c.host}:${c.port}`).join("|")
+      + `::${Array.from(state.selectedHostKeyIds).sort((a, b) => a - b).join(",")}`;
+
     document.getElementById("hk-ro-note").classList.toggle("hidden", !state.readOnly);
+    const noSel = isBatch && state.selectedHostKeyIds.size === 0;
     ["hk-trust-save", "hk-trust-once", "hk-reject"].forEach((id) => {
-      document.getElementById(id).disabled = state.readOnly;
+      document.getElementById(id).disabled = state.readOnly || noSel;
     });
     modal.classList.remove("hidden");
   }
 
   function sendHostKeyReply(decision) {
-    if (state.activeHostKeyId == null || state.readOnly) return;
-    wsSend({
-      type: "host_key_reply",
-      challenge_id: state.activeHostKeyId,
-      decision,
-    });
+    if (state.readOnly || !state.pendingHostKeys.length) return;
+    const ids = state.pendingHostKeys.length > 1
+      ? Array.from(state.selectedHostKeyIds)
+      : [state.pendingHostKeys[0].challenge_id];
+    for (const id of ids) {
+      wsSend({
+        type: "host_key_reply",
+        challenge_id: id,
+        decision,
+      });
+    }
   }
 
   // ==================== FRAME RENDERING ====================
   function renderFrame(frame) {
+    state.commonDomainSuffix = computeCommonDomainSuffix(frame.sessions.map((s) => s.alias));
+
     // 1. Update HUD
     document.getElementById("hud-clients").textContent = `${frame.clients} admin${frame.clients === 1 ? "" : "s"}`;
     document.querySelectorAll(".seg-btn[data-view]").forEach((btn) => {
@@ -655,6 +1085,8 @@
     updateFilterPill("filter-failed", fc.failed);
     updateFilterPill("filter-disconnected", fc.disconnected);
     updateFilterPill("filter-waiting", fc.waiting);
+    const totalProblems = fc.outliers + fc.failed + fc.disconnected + fc.waiting;
+    document.getElementById("hud-next-problem-btn").classList.toggle("hidden", totalProblems === 0 || state.readOnly);
 
     document.getElementById("hud-diff-btn").classList.toggle("active", frame.show_diff);
     document.getElementById("hud-norm-btn").classList.toggle("active", frame.normalize_diff);
@@ -670,11 +1102,12 @@
     // 2. Host key prompt modal
     syncHostKeyModal(frame.pending_host_keys);
 
-    // 3. Focus Filmstrip
+    // 3. Collapsible Host Sidebar (available in Grid, Focus, and Merge!)
     const filmEl = document.getElementById("filmstrip");
-    const showFilmstrip = frame.view_mode === "focus" && frame.zoomed == null;
-    filmEl.classList.toggle("hidden", !showFilmstrip);
-    if (showFilmstrip) {
+    const showSidebar = isSidebarVisible(frame);
+    filmEl.classList.toggle("hidden", !showSidebar);
+    document.getElementById("hud-sidebar-btn").classList.toggle("btn-primary", showSidebar);
+    if (showSidebar) {
       renderFilmstrip(filmEl, frame);
     }
 
@@ -688,41 +1121,151 @@
     el.classList.toggle("has-hits", count > 0);
   }
 
+  function sessionPriority(s) {
+    if (s.exit_code != null && s.exit_code !== 0) return 0;
+    if (s.waiting_password) return 1;
+    if (s.is_outlier || s.diff_rows > 0) return 2;
+    if (s.state === "disconnected") return 3;
+    return 4;
+  }
+
+  function heatClassFor(s) {
+    if (s.exit_code != null && s.exit_code !== 0) return "heat-failed";
+    if (s.waiting_password) return "heat-waiting";
+    if (s.is_outlier || s.diff_rows > 0) return "heat-outlier";
+    if (s.state === "disconnected") return "heat-disconnected";
+    if (s.state === "streaming") return "heat-streaming";
+    return "heat-ok";
+  }
+
   function renderFilmstrip(filmEl, frame) {
-    filmEl.innerHTML = "";
-    for (const s of frame.sessions) {
-      const row = document.createElement("div");
-      row.className = "film-item";
-      if (frame.focused === s.id) row.classList.add("focused");
-      if (s.is_targeted) {
-        row.classList.add(frame.scope.kind === "all" ? "targeted-all" : "targeted");
-      }
-      const badges = [];
-      if (s.waiting_password) badges.push(`<span class="badge badge-pw">PW</span>`);
-      if (s.exit_code != null) {
-        badges.push(
-          s.exit_code === 0
-            ? `<span class="badge badge-ok">0</span>`
-            : `<span class="badge badge-err">${s.exit_code}</span>`
-        );
-      }
-      if (s.diff_rows > 0) badges.push(`<span class="badge badge-diff">&Delta;${s.diff_rows}</span>`);
-      row.innerHTML = `
-        <div class="film-main">
-          <span class="status-dot status-${s.state}"></span>
-          <span class="film-name">${escapeHtml(s.alias)}</span>
-        </div>
-        <div class="film-badges">${badges.join("")}</div>
-      `;
-      row.addEventListener("click", (e) => {
-        if (e.ctrlKey || e.metaKey) {
-          wsSend({ type: "set_scope", scope: { kind: "toggle_subset", ids: [s.id] } });
-        } else {
-          wsSend({ type: "focus", session_id: s.id });
-        }
-      });
-      filmEl.appendChild(row);
+    const sig = [
+      state.sidebarMode,
+      state.sidebarSearch,
+      state.sidebarTag,
+      state.commonDomainSuffix,
+      frame.focused,
+      frame.scope.kind,
+      state.readOnly ? "ro" : "rw",
+      frame.sessions.map((s) => `${s.id}:${s.state}:${s.exit_code ?? ""}:${s.waiting_password ? 1 : 0}:${s.diff_rows}:${s.is_outlier ? 1 : 0}:${s.is_targeted ? 1 : 0}`).join(","),
+    ].join("|");
+    if (sig === state.lastSidebarSig) return;
+    state.lastSidebarSig = sig;
+
+    // Update tag filter pills
+    const tagsEl = document.getElementById("sidebar-tags");
+    const allTags = Array.from(new Set(frame.sessions.flatMap((s) => s.tags || []))).filter((t) => t !== "local").sort();
+    if (allTags.length) {
+      tagsEl.classList.remove("hidden");
+      tagsEl.innerHTML = "";
+      const makeTagChip = (label, val) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "sidebar-tag-chip" + (state.sidebarTag === val ? " active" : "");
+        b.textContent = label;
+        b.addEventListener("click", () => {
+          state.sidebarTag = val;
+          state.lastSidebarSig = "";
+          renderFilmstrip(filmEl, frame);
+        });
+        tagsEl.appendChild(b);
+      };
+      makeTagChip("all", "");
+      for (const t of allTags) makeTagChip(`@${t}`, t);
+    } else {
+      tagsEl.classList.add("hidden");
     }
+
+    const q = state.sidebarSearch;
+    const filtered = frame.sessions.filter((s) => {
+      if (state.sidebarTag && !(s.tags || []).includes(state.sidebarTag)) return false;
+      if (!q) return true;
+      return s.alias.toLowerCase().includes(q)
+        || shortAlias(s.alias).toLowerCase().includes(q)
+        || (s.hostname || "").toLowerCase().includes(q)
+        || (s.tags || []).some((t) => ("@" + t.toLowerCase()).includes(q));
+    });
+
+    document.getElementById("sidebar-count").textContent = filtered.length === frame.sessions.length
+      ? `(${frame.sessions.length})`
+      : `(${filtered.length}/${frame.sessions.length})`;
+
+    const body = document.getElementById("filmstrip-body");
+    const prevScroll = body.scrollTop;
+    body.innerHTML = "";
+
+    if (!filtered.length) {
+      body.innerHTML = `<div class="muted" style="padding:8px;font-size:11.5px">No matching hosts</div>`;
+      return;
+    }
+
+    if (state.sidebarMode === "heatmap") {
+      const grid = document.createElement("div");
+      grid.className = "heat-grid";
+      for (const s of filtered) {
+        const cell = document.createElement("button");
+        cell.type = "button";
+        cell.className = `heat-cell ${heatClassFor(s)}`;
+        if (frame.focused === s.id) cell.classList.add("focused");
+        if (s.is_targeted && frame.scope.kind === "subset") cell.classList.add("targeted");
+        const extra = [
+          s.state,
+          s.exit_code != null ? `exit ${s.exit_code}` : "",
+          s.waiting_password ? "PW" : "",
+          s.diff_rows > 0 ? `Δ${s.diff_rows}` : "",
+        ].filter(Boolean).join(" · ");
+        cell.title = `${s.alias} (${s.user}@${s.hostname}) · ${extra}`;
+        cell.addEventListener("click", (e) => {
+          if (state.readOnly) return;
+          if (e.ctrlKey || e.metaKey) {
+            wsSend({ type: "set_scope", scope: { kind: "toggle_subset", ids: [s.id] } });
+          } else {
+            wsSend({ type: "focus", session_id: s.id });
+          }
+        });
+        grid.appendChild(cell);
+      }
+      body.appendChild(grid);
+    } else {
+      // Status-sorted list: problems pinned to top
+      const sorted = filtered.slice().sort((a, b) => sessionPriority(a) - sessionPriority(b) || a.id - b.id);
+      for (const s of sorted) {
+        const row = document.createElement("div");
+        row.className = "film-item";
+        row.title = `${s.alias} (${s.user}@${s.hostname}:${s.port}) · ${s.state}`;
+        if (frame.focused === s.id) row.classList.add("focused");
+        if (s.is_targeted && !state.readOnly) {
+          row.classList.add(frame.scope.kind === "all" ? "targeted-all" : "targeted");
+        }
+        const badges = [];
+        if (s.waiting_password) badges.push(`<span class="badge badge-pw">PW</span>`);
+        if (s.exit_code != null) {
+          badges.push(
+            s.exit_code === 0
+              ? `<span class="badge badge-ok">0</span>`
+              : `<span class="badge badge-err">${s.exit_code}</span>`
+          );
+        }
+        if (s.diff_rows > 0) badges.push(`<span class="badge badge-diff">&Delta;${s.diff_rows}</span>`);
+        row.innerHTML = `
+          <div class="film-main">
+            <span class="status-dot status-${s.state}"></span>
+            <span class="film-name">${escapeHtml(shortAlias(s.alias))}</span>
+          </div>
+          <div class="film-badges">${badges.join("")}</div>
+        `;
+        row.addEventListener("click", (e) => {
+          if (state.readOnly) return;
+          if (e.ctrlKey || e.metaKey) {
+            wsSend({ type: "set_scope", scope: { kind: "toggle_subset", ids: [s.id] } });
+          } else {
+            wsSend({ type: "focus", session_id: s.id });
+          }
+        });
+        body.appendChild(row);
+      }
+    }
+    body.scrollTop = prevScroll;
   }
 
   function renderPaneWall(frame) {
@@ -785,7 +1328,8 @@
 
     // Header clicks: focus or Ctrl+Click subset toggle (for whole Merge group!)
     header.addEventListener("click", (e) => {
-      if (e.target.closest(".pane-act") || e.target.closest(".badge-scroll")) return;
+      if (e.target.closest(".pane-act") || e.target.closest(".badge-scroll") || e.target.closest(".badge-merge")) return;
+      if (state.readOnly) return;
       const paneSnap = getPaneSnap(sessionId);
       const groupIds = paneSnap && paneSnap.group_members && paneSnap.group_members.length
         ? paneSnap.group_members
@@ -794,6 +1338,24 @@
         wsSend({ type: "set_scope", scope: { kind: "toggle_subset", ids: groupIds } });
       } else {
         wsSend({ type: "focus", session_id: sessionId });
+      }
+    });
+
+    // Event delegation on badge-slot so 40fps updates never drop click handlers
+    header.querySelector(".badge-slot").addEventListener("click", (e) => {
+      const mergeBtn = e.target.closest(".badge-merge");
+      if (mergeBtn) {
+        e.stopPropagation();
+        const paneSnap = getPaneSnap(sessionId);
+        if (paneSnap && paneSnap.group_members && paneSnap.group_members.length > 1) {
+          openGroupModal(paneSnap.group_members);
+        }
+        return;
+      }
+      const sbBtn = e.target.closest(".badge-scroll");
+      if (sbBtn && !state.readOnly) {
+        e.stopPropagation();
+        wsSend({ type: "scroll", session_id: sessionId, action: { kind: "bottom" } });
       }
     });
 
@@ -850,24 +1412,14 @@
       }
     });
 
-    window.addEventListener("mouseup", () => {
-      if (state.selection && state.selection.dragging) {
-        state.selection.dragging = false;
-        const s = state.selection;
-        if (s.anchorCol === s.focusCol && s.anchorRow === s.focusRow) {
-          state.selection = null;
-          if (state.frame) renderAllCanvases();
-        }
-      }
-    });
-
     wrap.addEventListener("wheel", (e) => {
       e.preventDefault();
+      if (state.readOnly) return;
       const lines = e.deltaY < 0 ? -3 : 3;
       wsSend({ type: "scroll", session_id: sessionId, action: { kind: "delta", lines } });
     }, { passive: false });
 
-    return { root, header, wrap, canvas };
+    return { root, header, wrap, canvas, lastBadgesHtml: "" };
   }
 
   function updatePaneCard(card, pane, meta, frame, metaById) {
@@ -879,8 +1431,8 @@
 
     card.root.classList.toggle("focused", isFocused);
     card.root.classList.toggle("merged-stack", isMerged);
-    card.root.classList.toggle("targeted-all", anyTargeted && frame.scope.kind === "all");
-    card.root.classList.toggle("targeted-subset", anyTargeted && frame.scope.kind === "subset");
+    card.root.classList.toggle("targeted-all", !state.readOnly && anyTargeted && frame.scope.kind === "all");
+    card.root.classList.toggle("targeted-subset", !state.readOnly && anyTargeted && frame.scope.kind === "subset");
 
     const dot = card.header.querySelector(".status-dot");
     dot.className = `status-dot status-${meta.state}`;
@@ -888,21 +1440,27 @@
     const aliasEl = card.header.querySelector(".pane-alias");
     const subEl = card.header.querySelector(".pane-host-sub");
     if (isMerged) {
-      const names = pane.group_members.map((id) => metaById.get(id)?.alias || `#${id}`);
-      aliasEl.textContent = `${meta.alias}`;
-      subEl.textContent = `(${names.join(", ")})`;
-      card.header.title = `Merged identical group (${names.length}): ${names.join(", ")}`;
+      const fullNames = pane.group_members.map((id) => metaById.get(id)?.alias || `#${id}`);
+      const otherShort = pane.group_members
+        .filter((id) => id !== meta.id)
+        .map((id) => shortAlias(metaById.get(id)?.alias || `#${id}`));
+      const preview = otherShort.slice(0, 2).join(", ");
+      const remaining = otherShort.length - 2;
+      aliasEl.textContent = shortAlias(meta.alias);
+      subEl.textContent = remaining > 0 ? `(+${preview}, +${remaining} more)` : `(+${preview})`;
+      const tipPreview = fullNames.slice(0, 12).join(", ") + (fullNames.length > 12 ? `, +${fullNames.length - 12} more` : "");
+      card.header.title = `Merged identical group (${fullNames.length}): ${tipPreview} — click ×${fullNames.length} to inspect all`;
     } else {
-      aliasEl.textContent = meta.alias;
+      aliasEl.textContent = shortAlias(meta.alias);
       subEl.textContent = meta.hostname === "127.0.0.1" && meta.tags.includes("local")
         ? "local"
-        : `${meta.user}@${meta.hostname}`;
-      card.header.title = `${meta.user}@${meta.hostname}:${meta.port} · ${meta.state}`;
+        : `${meta.user}@${shortAlias(meta.hostname)}`;
+      card.header.title = `${meta.alias} (${meta.user}@${meta.hostname}:${meta.port}) · ${meta.state}`;
     }
 
     const badges = [];
     if (isMerged) {
-      badges.push(`<span class="badge badge-merge">&times;${pane.group_members.length}</span>`);
+      badges.push(`<button type="button" class="badge badge-merge" title="Click to inspect all ${pane.group_members.length} hosts in this group">&times;${pane.group_members.length}</button>`);
     }
     if (meta.waiting_password) {
       badges.push(`<span class="badge badge-pw" title="Waiting for password">PW</span>`);
@@ -922,14 +1480,10 @@
       badges.push(`<span class="badge badge-scroll" data-scroll-bottom="${meta.id}" title="Click to jump to bottom">+${above}</span>`);
     }
 
-    const slot = card.header.querySelector(".badge-slot");
-    slot.innerHTML = badges.join(" ");
-    const sbBtn = slot.querySelector(".badge-scroll");
-    if (sbBtn) {
-      sbBtn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        wsSend({ type: "scroll", session_id: meta.id, action: { kind: "bottom" } });
-      });
+    const badgesHtml = badges.join(" ");
+    if (badgesHtml !== card.lastBadgesHtml) {
+      card.lastBadgesHtml = badgesHtml;
+      card.header.querySelector(".badge-slot").innerHTML = badgesHtml;
     }
   }
 
@@ -1115,9 +1669,13 @@
   // ==================== KEYBOARD & CLIPBOARD ====================
   function wireGlobalKeyboardAndClipboard() {
     window.addEventListener("paste", (e) => {
-      if (state.paletteOpen || state.searchOpen || state.helpOpen || state.activeHostKeyId != null) {
+      if (state.paletteOpen || state.searchOpen || state.helpOpen || state.groupModalOpen || state.activeHostKeyId != null) {
         return;
       }
+      if (document.activeElement && ["INPUT", "TEXTAREA"].includes(document.activeElement.tagName)) {
+        return;
+      }
+      if (state.readOnly) return;
       const text = e.clipboardData ? e.clipboardData.getData("text/plain") : "";
       if (text) {
         e.preventDefault();
@@ -1126,8 +1684,11 @@
     });
 
     window.addEventListener("keydown", (e) => {
-      // Allow modal inputs to handle typing cleanly
-      if (state.paletteOpen || state.searchOpen) return;
+      // Allow modal & sidebar inputs to handle typing cleanly
+      if (state.paletteOpen || state.searchOpen || state.groupModalOpen) return;
+      if (document.activeElement && ["INPUT", "TEXTAREA"].includes(document.activeElement.tagName)) {
+        return;
+      }
       if (state.helpOpen) {
         if (e.key === "Escape" || e.key === "F1") {
           e.preventDefault();
@@ -1151,6 +1712,8 @@
         if (k === "3") { e.preventDefault(); wsSend({ type: "set_view_mode", mode: "merge" }); return; }
         if (k === "enter") { e.preventDefault(); wsSend({ type: "toggle_zoom", session_id: null }); return; }
         if (k === "k") { e.preventDefault(); openPalette(); return; }
+        if (k === "h") { e.preventDefault(); toggleSidebar(); return; }
+        if (k === "e") { e.preventDefault(); jumpToNextProblem(); return; }
         if (k === "f") { e.preventDefault(); toggleSearch(!state.searchOpen); return; }
         if (k === "d") { e.preventDefault(); wsSend({ type: "toggle_diff" }); return; }
         if (k === "n") { e.preventDefault(); wsSend({ type: "toggle_normalize" }); return; }
