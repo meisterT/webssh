@@ -609,6 +609,9 @@
     document.getElementById("page-next").addEventListener("click", () => {
       wsSend({ type: "step_page", delta: 1 });
     });
+    document.getElementById("hud-clear-btn").addEventListener("click", () => {
+      wsSend({ type: "clear_screen" });
+    });
     document.getElementById("hud-reconnect-btn").addEventListener("click", () => {
       wsSend({ type: "reconnect", session_id: null, force: false });
     });
