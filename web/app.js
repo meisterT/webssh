@@ -410,6 +410,7 @@
     const disableIds = [
       "hud-scope-btn",
       "hud-reconnect-btn",
+      "hud-clear-btn",
       "hud-diff-btn",
       "hud-norm-btn",
       "hud-next-problem-btn",
@@ -450,6 +451,19 @@
       sendViewport();
       if (state.frame) renderAllCanvases();
     });
+    const wallEl = document.getElementById("pane-wall");
+    if (wallEl && typeof ResizeObserver !== "undefined") {
+      let resizeRaf = 0;
+      const ro = new ResizeObserver(() => {
+        if (resizeRaf) return;
+        resizeRaf = requestAnimationFrame(() => {
+          resizeRaf = 0;
+          sendViewport();
+          if (state.frame) renderAllCanvases();
+        });
+      });
+      ro.observe(wallEl);
+    }
     connectWs();
   }
 
@@ -462,13 +476,20 @@
   function sendViewport() {
     if (!state.ws || state.ws.readyState !== WebSocket.OPEN) return;
     if (state.readOnly) return;
-    wsSend({
+    const wallEl = document.getElementById("pane-wall");
+    const rect = wallEl ? wallEl.getBoundingClientRect() : null;
+    const msg = {
       type: "viewport",
       width: window.innerWidth,
       height: window.innerHeight,
       cell_w: state.cellW,
       cell_h: state.cellH,
-    });
+    };
+    if (rect && rect.width > 16 && rect.height > 16) {
+      msg.wall_width = rect.width;
+      msg.wall_height = rect.height;
+    }
+    wsSend(msg);
   }
 
   function connectWs() {

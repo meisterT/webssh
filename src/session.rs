@@ -39,6 +39,7 @@ const FILMSTRIP_WIDTH: f32 = 248.0;
 const MERGE_QUIET_DEBOUNCE: Duration = Duration::from_millis(300);
 const MERGE_MAX_DEBOUNCE: Duration = Duration::from_millis(2500);
 const DIFF_MAX_PANES: usize = 64;
+const LARGE_FLEET_MERGE_THRESHOLD: usize = 12;
 
 #[derive(Debug, Copy, Clone)]
 pub struct ViewportMetrics {
@@ -46,6 +47,10 @@ pub struct ViewportMetrics {
     pub height: f32,
     pub cell_w: f32,
     pub cell_h: f32,
+    /// Actual measured `#pane-wall` container dimensions when reported by the browser.
+    /// Already excludes HUD, sidebar (in any view), search bar, and outer padding.
+    pub wall_width: Option<f32>,
+    pub wall_height: Option<f32>,
 }
 
 impl Default for ViewportMetrics {
@@ -55,6 +60,8 @@ impl Default for ViewportMetrics {
             height: 760.0,
             cell_w: 8.4,
             cell_h: 17.0,
+            wall_width: None,
+            wall_height: None,
         }
     }
 }
@@ -147,6 +154,10 @@ impl FleetRoom {
             pixel_height: 0,
         };
         let mut fleet = FleetManager::new(transport, hosts, initial_size, config.max_scrollback)?;
+        if fleet.sessions.len() > LARGE_FLEET_MERGE_THRESHOLD {
+            fleet.view_mode = ViewMode::Merge;
+            fleet.normalize_diff = true;
+        }
         let wake = Arc::new(Notify::new());
         {
             let w = Arc::clone(&wake);
@@ -506,6 +517,8 @@ impl FleetRoom {
                 height,
                 cell_w,
                 cell_h,
+                wall_width,
+                wall_height,
             } => {
                 let mut st = self.state.lock().unwrap();
                 let new_vp = ViewportMetrics {
@@ -513,11 +526,24 @@ impl FleetRoom {
                     height: height.clamp(240.0, 4320.0),
                     cell_w: cell_w.clamp(4.0, 40.0),
                     cell_h: cell_h.clamp(8.0, 80.0),
+                    wall_width: wall_width
+                        .filter(|w| w.is_finite() && *w > 16.0)
+                        .map(|w| w.clamp(60.0, 7680.0)),
+                    wall_height: wall_height
+                        .filter(|h| h.is_finite() && *h > 16.0)
+                        .map(|h| h.clamp(60.0, 4320.0)),
+                };
+                let opt_diff = |a: Option<f32>, b: Option<f32>| match (a, b) {
+                    (Some(x), Some(y)) => (x - y).abs() > 1.0,
+                    (None, None) => false,
+                    _ => true,
                 };
                 if (st.viewport.width - new_vp.width).abs() > 1.0
                     || (st.viewport.height - new_vp.height).abs() > 1.0
                     || (st.viewport.cell_w - new_vp.cell_w).abs() > 0.1
                     || (st.viewport.cell_h - new_vp.cell_h).abs() > 0.1
+                    || opt_diff(st.viewport.wall_width, new_vp.wall_width)
+                    || opt_diff(st.viewport.wall_height, new_vp.wall_height)
                 {
                     st.viewport = new_vp;
                     if st.fleet.view_mode == ViewMode::Merge {
@@ -1232,9 +1258,17 @@ impl FleetRoom {
     }
 }
 
+fn wall_body_size(vp: ViewportMetrics) -> (f32, f32) {
+    let body_w = vp.wall_width.unwrap_or(vp.width - 2.0 * PANE_GAP).max(1.0);
+    let body_h = vp
+        .wall_height
+        .unwrap_or(vp.height - TOP_HUD_HEIGHT - 2.0 * PANE_GAP)
+        .max(1.0);
+    (body_w, body_h)
+}
+
 fn effective_grid_limits(vp: ViewportMetrics) -> (usize, usize) {
-    let body_w = (vp.width - 2.0 * PANE_GAP).max(1.0);
-    let body_h = (vp.height - TOP_HUD_HEIGHT - 2.0 * PANE_GAP).max(1.0);
+    let (body_w, body_h) = wall_body_size(vp);
     let min_pane_w = 34.0 * vp.cell_w.max(1.0) + 24.0;
     let min_pane_h = 8.0 * vp.cell_h.max(1.0) + PANE_HEADER_HEIGHT + 14.0;
     let cols = (((body_w + PANE_GAP) / (min_pane_w + PANE_GAP)).floor() as usize).clamp(1, 4);
@@ -1243,8 +1277,7 @@ fn effective_grid_limits(vp: ViewportMetrics) -> (usize, usize) {
 }
 
 fn grid_cell_content_size(vp: ViewportMetrics, cols: usize, rows: usize) -> (f32, f32) {
-    let body_w = (vp.width - 2.0 * PANE_GAP).max(1.0);
-    let body_h = (vp.height - TOP_HUD_HEIGHT - 2.0 * PANE_GAP).max(1.0);
+    let (body_w, body_h) = wall_body_size(vp);
     let c = cols.max(1);
     let r = rows.max(1);
     let cell_w = ((body_w - PANE_GAP * (c.saturating_sub(1) as f32)) / c as f32).max(60.0);
@@ -1256,10 +1289,14 @@ fn grid_cell_content_size(vp: ViewportMetrics, cols: usize, rows: usize) -> (f32
 }
 
 fn focus_pane_content_size(vp: ViewportMetrics) -> (f32, f32) {
-    let body_w = (vp.width - 2.0 * PANE_GAP).max(1.0);
-    let body_h = (vp.height - TOP_HUD_HEIGHT - 2.0 * PANE_GAP).max(1.0);
-    let strip_w = FILMSTRIP_WIDTH.min(body_w * 0.35);
-    let main_w = (body_w - strip_w - PANE_GAP).max(60.0);
+    let (body_w, body_h) = wall_body_size(vp);
+    // When `wall_width` is reported by the browser, `#pane-wall` already excludes the sidebar.
+    let main_w = if vp.wall_width.is_some() {
+        body_w.max(60.0)
+    } else {
+        let strip_w = FILMSTRIP_WIDTH.min(body_w * 0.35);
+        (body_w - strip_w - PANE_GAP).max(60.0)
+    };
     (
         (main_w - 20.0).max(16.0),
         (body_h - PANE_HEADER_HEIGHT - 12.0).max(16.0),
@@ -1736,5 +1773,104 @@ mod tests {
             sent.lock().unwrap().clone(),
             vec![b"\x1b[48;40;120;640;960t".to_vec()]
         );
+    }
+
+    #[test]
+    fn wall_dimensions_used_directly_without_double_subtracting_chrome() {
+        let vp_fallback = ViewportMetrics {
+            width: 1280.0,
+            height: 800.0,
+            cell_w: 8.0,
+            cell_h: 16.0,
+            wall_width: None,
+            wall_height: None,
+        };
+        let (fb_w, fb_h) = focus_pane_content_size(vp_fallback);
+        assert!(fb_w < 1280.0 - FILMSTRIP_WIDTH);
+        assert!(fb_h < 800.0 - TOP_HUD_HEIGHT);
+
+        // When `#pane-wall` is measured directly (e.g. 900x700 with sidebar & search bar open),
+        // focus_pane_content_size must not subtract FILMSTRIP_WIDTH or TOP_HUD_HEIGHT again.
+        let vp_measured = ViewportMetrics {
+            width: 1280.0,
+            height: 800.0,
+            cell_w: 8.0,
+            cell_h: 16.0,
+            wall_width: Some(900.0),
+            wall_height: Some(700.0),
+        };
+        let (mw, mh) = focus_pane_content_size(vp_measured);
+        assert_eq!(mw, 880.0);
+        assert_eq!(mh, 700.0 - PANE_HEADER_HEIGHT - 12.0);
+        assert_eq!(grid_cell_content_size(vp_measured, 1, 1), (mw, mh));
+    }
+
+    #[tokio::test]
+    async fn large_fleet_defaults_to_merge_view_with_normalize() {
+        let make_hosts = |n: usize| -> Vec<HostEntry> {
+            (0..n)
+                .map(|i| HostEntry {
+                    alias: format!("host-{i:02}.greece.internal"),
+                    hostname: format!("10.99.0.{}", i + 1),
+                    port: 22,
+                    user: "ops".to_string(),
+                    tags: vec![],
+                    identity_files: vec![],
+                    proxy_jump: vec![],
+                    proxy_command: None,
+                    user_known_hosts_file: None,
+                    keepalive_interval_secs: 30,
+                })
+                .collect()
+        };
+
+        let cfg = Arc::new(ServerConfig::for_testing());
+        let inv = Arc::new(InventoryManager::new(Arc::clone(&cfg)));
+        let audit = AuditLogger::open(None).unwrap();
+        let transport: Arc<dyn Transport> = Arc::new(EchoTransport {
+            sent: Arc::new(Mutex::new(Vec::new())),
+        });
+        let rt = tokio::runtime::Handle::current();
+
+        let small = FleetRoom::spawn(
+            "small".to_string(),
+            "small".to_string(),
+            false,
+            make_hosts(4),
+            Arc::clone(&transport),
+            None,
+            Arc::new(RwLock::new(HashMap::new())),
+            Arc::clone(&inv),
+            audit.clone(),
+            Arc::clone(&cfg),
+            &rt,
+        )
+        .unwrap();
+        {
+            let st = small.state.lock().unwrap();
+            assert_eq!(st.fleet.view_mode, ViewMode::Grid);
+        }
+        small.close_all_sessions();
+
+        let large = FleetRoom::spawn(
+            "large".to_string(),
+            "large".to_string(),
+            false,
+            make_hosts(LARGE_FLEET_MERGE_THRESHOLD + 2),
+            transport,
+            None,
+            Arc::new(RwLock::new(HashMap::new())),
+            inv,
+            audit,
+            cfg,
+            &rt,
+        )
+        .unwrap();
+        {
+            let st = large.state.lock().unwrap();
+            assert_eq!(st.fleet.view_mode, ViewMode::Merge);
+            assert!(st.fleet.normalize_diff);
+        }
+        large.close_all_sessions();
     }
 }

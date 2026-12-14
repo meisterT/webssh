@@ -112,6 +112,10 @@ pub enum ClientMsg {
         height: f32,
         cell_w: f32,
         cell_h: f32,
+        #[serde(default)]
+        wall_width: Option<f32>,
+        #[serde(default)]
+        wall_height: Option<f32>,
     },
     SetViewMode {
         mode: WireViewMode,
